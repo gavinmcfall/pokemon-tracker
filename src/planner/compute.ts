@@ -1,6 +1,6 @@
 import type { AvailabilityEntry, EntryWithStatus, GameOwnership, Obtainability, OwnershipMethod } from '../types.js';
 import { BANK_RELEASE_ID, GAME_BY_ID, RELEASE_BY_ID, RELEASES_BY_GROUP } from '../obtainability/games.js';
-import { transferFor, type TransferInfo } from '../obtainability/transfer.js';
+import { afterBankClosure, transferFor, type TransferInfo } from '../obtainability/transfer.js';
 
 export type { GameOwnership };
 
@@ -77,6 +77,8 @@ export interface PlanInput {
    *  omitted, version exclusives are judged by group alone. */
   ownedReleases?: Iterable<string>;
   hasBank: boolean;
+  /** Pokémon Bank has shut down (see bankOpen): Bank and chain routes are gone. */
+  bankClosed?: boolean;
 }
 
 /** Cartridges owned by any of `methods` (services excluded). */
@@ -124,8 +126,9 @@ type CatchOption = Pick<AvailabilityEntry, 'gameId' | 'versions'> & {
  * can't store, only the games whose saves keep it, narrowed to those
  * cartridges, with no transfer at all.
  */
-export function catchOptions(ob: Obtainability): CatchOption[] {
-  if (!ob.keptIn) return ob.availability.map((a) => ({ gameId: a.gameId, ...(a.versions ? { versions: a.versions } : {}), info: transferFor(a.gameId) }));
+export function catchOptions(ob: Obtainability, bankClosed = false): CatchOption[] {
+  const route = (gameId: string) => (bankClosed ? afterBankClosure(transferFor(gameId)) : transferFor(gameId));
+  if (!ob.keptIn) return ob.availability.map((a) => ({ gameId: a.gameId, ...(a.versions ? { versions: a.versions } : {}), info: route(a.gameId) }));
   const kept = new Set(ob.keptIn.releases);
   const what = ob.keptIn.kind === 'battle' ? 'the base form and its trigger item' : 'it';
   const out: CatchOption[] = [];
@@ -220,7 +223,8 @@ export function computePlan(input: PlanInput): Plan {
     groups: new Set(input.ownedRouteGroups),
     releases: input.ownedReleases ? new Set(input.ownedReleases) : null,
   };
-  const bank = input.hasBank;
+  const bankClosed = input.bankClosed ?? false;
+  const bank = input.hasBank && !bankClosed;
   const species: SpeciesPlan[] = [];
   const summary: PlanSummary = { have: 0, ready: 0, needGame: 0, unknown: 0, eventOnly: 0, total: 0 };
   // Species that are available somewhere routable but not yet Ready — the raw
@@ -235,7 +239,7 @@ export function computePlan(input: PlanInput): Plan {
     if (ob.unobtainableLegit) { species.push({ entryKey: e.entryKey, dex: e.dex, verdict: 'event-only' }); summary.eventOnly += 1; continue; }
 
     // Ready? pick the simplest completable route.
-    const opts = catchOptions(ob);
+    const opts = catchOptions(ob, bankClosed);
     let readyInfo: TransferInfo | null = null;
     for (const a of opts) {
       const info = a.info;
@@ -270,7 +274,7 @@ export function computePlan(input: PlanInput): Plan {
     }
   }
 
-  return { species, summary, acquisitions: planAcquisitions(blocked, own, bank) };
+  return { species, summary, acquisitions: planAcquisitions(blocked, own, bank, bankClosed) };
 }
 
 /**
@@ -279,7 +283,7 @@ export function computePlan(input: PlanInput): Plan {
  * Captures combos across rounds (e.g. buy Bank first — unlocking many — then the
  * game that needs it). Bounded so a pathological input can't loop forever.
  */
-function planAcquisitions(blocked: Routable[], initialOwned: Owned, initialBank: boolean): Acquisition[] {
+function planAcquisitions(blocked: Routable[], initialOwned: Owned, initialBank: boolean, bankClosed: boolean): Acquisition[] {
   let owned = initialOwned;
   let bank = initialBank;
   let remaining = blocked;
@@ -289,7 +293,7 @@ function planAcquisitions(blocked: Routable[], initialOwned: Owned, initialBank:
 
   for (let round = 0; round < 24 && remaining.length > 0; round += 1) {
     const candidates = new Set<string>();
-    if (!bank) candidates.add(BANK_RELEASE_ID);
+    if (!bank && !bankClosed) candidates.add(BANK_RELEASE_ID);
     for (const s of remaining) {
       for (const a of s.options) {
         if (!canCatch(a, owned)) for (const id of catchNeed(a, owned)) candidates.add(id);
@@ -397,6 +401,8 @@ export interface AcquirePlan {
   steps: AcquireStep[];
   /** Missing species with no known catchable+routable path (event-only, unknown). */
   leftover: AcquireLeftover[];
+  /** Some catch stop transfers through Pokémon Bank (so its closure matters). */
+  usesBank: boolean;
 }
 
 // Route "simplicity" tier — prefer catching a species in a game that reaches
@@ -474,10 +480,13 @@ export function computeAcquisitionPlan(input: {
   ownership: GameOwnership[];
   mode: AcquireMode;
   rank: AcquireRank;
+  /** Pokémon Bank has shut down (see bankOpen): Bank and chain routes are gone. */
+  bankClosed?: boolean;
 }): AcquirePlan {
   const releases = ownedReleasesBy(input.ownership, MODE_METHODS[input.mode]);
   const own: Owned = { groups: groupsOf(releases), releases };
-  const hasBank = hasBankFrom(input.ownership);
+  const bankClosed = input.bankClosed ?? false;
+  const hasBank = hasBankFrom(input.ownership) && !bankClosed;
 
   const missing = input.entries.filter((e) => !e.status?.caught);
   const leftover: AcquireLeftover[] = [];
@@ -491,7 +500,7 @@ export function computeAcquisitionPlan(input: {
     let minTier = 99;
     const byTier = new Map<number, Set<string>>();
     const routes = new Map<string, TransferInfo>();
-    for (const a of catchOptions(ob)) {
+    for (const a of catchOptions(ob, bankClosed)) {
       const t = tierOf(a.info.reach);
       if (t === 99) continue;
       const tierSet = byTier.get(t) ?? byTier.set(t, new Set()).get(t)!;
@@ -538,13 +547,17 @@ export function computeAcquisitionPlan(input: {
 
   // Transfer prerequisites for the chosen games (Bank, chain intermediates).
   let needBank = false;
+  let usesBank = false;
   const prereqGames = new Set<string>();
   for (const stop of catchStops) {
     // A stop's transfer needs only matter for the entries that transfer from
     // it; a form kept in that game's save needs no Bank or chain.
     for (const ek of stop.entryKeys) {
       const info = routeAt.get(ek)?.get(stop.id) ?? transferFor(groupOfId(stop.id));
-      if ((info.reach === 'bank' || info.reach === 'chain') && !hasBank) needBank = true;
+      if (info.reach === 'bank' || info.reach === 'chain') {
+        usesBank = true;
+        if (!hasBank) needBank = true;
+      }
       if (info.reach === 'chain') {
         for (const hop of info.requiresGames) {
           const rep = hop[0];
@@ -566,5 +579,6 @@ export function computeAcquisitionPlan(input: {
     coverable: catchStops.reduce((n, s) => n + s.entryKeys.length, 0),
     steps,
     leftover,
+    usesBank,
   };
 }

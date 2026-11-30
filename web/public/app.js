@@ -1241,6 +1241,15 @@ function acquireSection() {
     }, '⚠ Pokémon Bank can no longer be newly downloaded (the 3DS eShop closed in March 2023). '
       + 'This route assumes Bank is already installed on your 3DS — if it isn’t, the pre-Switch stops can’t reach HOME.'));
   }
+  // Deadline: Bank (and with it every 3DS-and-older route) shuts down.
+  if (plan.usesBank && plan.bank?.open) {
+    const closes = new Date(plan.bank.closesAt);
+    const when = closes.toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' });
+    wrap.append(elem('div', {
+      border: `1.5px solid ${T.gold}`, borderRadius: '12px', padding: '10px 14px',
+      fontSize: '12.5px', lineHeight: '1.5', color: T.text,
+    }, `⚠ Pokémon Bank shuts down on ${when}. Move everything from the 3DS-and-older stops through Bank into HOME before then — after it, those games have no route to HOME.`));
+  }
 
   return wrap;
 }

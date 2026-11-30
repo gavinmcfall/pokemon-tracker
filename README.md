@@ -182,6 +182,15 @@ mock data + localStorage:
   If the itinerary needs Pokémon Bank you don't have, the planner shows a
   reality-check warning: Bank can no longer be newly downloaded (the 3DS eShop
   closed in March 2023), so pre-Switch routes assume it's already installed.
+  **Bank shuts down** at 7:00 p.m. PST on 25 February 2027 (Nintendo support,
+  "Pokémon Bank service update"; `BANK_CLOSES_AT` in `transfer.ts`). Until then,
+  an itinerary with a stop that transfers through Bank shows the deadline
+  (`usesBank`, plus `bank: {open, closesAt}` on `/api/plan` and `/api/acquire`).
+  From then on both planners and `/api/transfer` treat every Bank and chain route
+  as `none` (`afterBankClosure`), so 3DS-and-older games stop counting as HOME
+  routes; forms kept in a 3DS save need no Bank and are unaffected.
+  `scripts/switch-shortlist.ts` (read-only) lists the fewest Switch cartridges
+  covering what you still need, owned ones first.
 - **Companion checklist** — tapping a stop shows the species assigned there
   *plus* an "ALSO CATCHABLE HERE" section (everything else you still need
   that's available in that game — planned for other stops, but grab it while
