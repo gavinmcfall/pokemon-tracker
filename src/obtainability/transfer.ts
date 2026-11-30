@@ -9,7 +9,8 @@
  * Per the project's "never guess" rule, anything genuinely uncertain is marked
  * `reach: 'unknown'` rather than asserted. Data is curated from Bulbapedia /
  * Serebii / official Pokémon HOME support (see PR notes for citations) and
- * reflects Pokémon Bank still operating as the 3DS-era bridge into HOME.
+ * reflects Pokémon Bank as the 3DS-era bridge into HOME until it closes
+ * (`BANK_CLOSES_AT`; planners apply `afterBankClosure` past that date).
  */
 
 /**
@@ -100,6 +101,27 @@ export const TRANSFER_BY_GAME: Record<string, TransferInfo> = {
   pt: { gameId: 'pt', reach: 'chain', directToHome: false, requiresBank: true, possible: true, requiresGames: [GEN5], route: 'Platinum → Poké Transfer (Gen 5) → Poké Transporter → Pokémon Bank → HOME' },
   hgss: { gameId: 'hgss', reach: 'chain', directToHome: false, requiresBank: true, possible: true, requiresGames: [GEN5], route: 'HeartGold/SoulSilver → Poké Transfer (Gen 5) → Poké Transporter → Pokémon Bank → HOME' },
 };
+
+/**
+ * Pokémon Bank's end of service: Thursday 25 February 2027, 7:00 p.m. PST
+ * (Nintendo support, "Pokémon Bank service update"). Bank → HOME transfers stop
+ * with it, so every `bank` and `chain` route above dies at this instant.
+ */
+export const BANK_CLOSES_AT = new Date('2027-02-26T03:00:00Z');
+
+/** Is Pokémon Bank still running at `now`? */
+export function bankOpen(now: Date = new Date()): boolean {
+  return now < BANK_CLOSES_AT;
+}
+
+/** A route as it stands once Bank has closed: Bank and chain routes reach nothing. */
+export function afterBankClosure(info: TransferInfo): TransferInfo {
+  if (!info.requiresBank) return info;
+  return {
+    ...info, reach: 'none', possible: false, requiresBank: false, requiresGames: [],
+    note: 'Pokémon Bank closed on 25 February 2027, so this game no longer reaches HOME',
+  };
+}
 
 /** Lookup with an explicit `unknown` fallback so callers never assert a guess. */
 export function transferFor(gameId: string): TransferInfo {

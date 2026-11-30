@@ -3,7 +3,7 @@ import type { Store } from './store/store.js';
 import type { EntryFilters, EntryWithStatus, GameOwnership, GameWithOwnership, SpecimenInput, StatusPatch } from './types.js';
 import { applicableMethods, parseOwnershipMethods } from './types.js';
 import { RELEASES, RELEASE_BY_ID } from './obtainability/games.js';
-import { TRANSFER_BY_GAME } from './obtainability/transfer.js';
+import { BANK_CLOSES_AT, TRANSFER_BY_GAME, afterBankClosure, bankOpen } from './obtainability/transfer.js';
 import { computePlan, computeAcquisitionPlan, hasBankFrom, ownedRouteGroups, ownedRouteReleases, ACQUIRE_MODES, ACQUIRE_RANKS, type AcquireMode, type AcquireRank } from './planner/compute.js';
 import { GENDER_PREFS, GOAL_SCOPES, parseGenderPref, parseGoalScope, scopeEntries } from './planner/scope.js';
 import { exportCsv, planImport } from './csv.js';
@@ -16,6 +16,9 @@ export interface AppOptions {
 
 const MAX_TEXT_FIELD = 2_000;
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+
+/** Pokémon Bank's shutdown, for the UI's deadline warning. */
+const bankStatus = () => ({ open: bankOpen(), closesAt: BANK_CLOSES_AT.toISOString() });
 
 function badRequest(message: string) {
   return Response.json({ error: message }, { status: 400 });
@@ -280,7 +283,9 @@ export function createApp(store: Store, options: AppOptions = {}): Hono {
   // via Bank / via the Gen 3→4→5 chain / GO). Static per game-group, keyed by
   // the same gameId as obtainability availability. Powers the detail sheet's
   // "to HOME" route line and (later) the living-dex planner.
-  app.get('/api/transfer', (c) => c.json(TRANSFER_BY_GAME));
+  app.get('/api/transfer', (c) => c.json(bankOpen()
+    ? TRANSFER_BY_GAME
+    : Object.fromEntries(Object.entries(TRANSFER_BY_GAME).map(([id, info]) => [id, afterBankClosure(info)]))));
 
   // Living-dex planner: per-species verdict (have / ready / need-game / unknown /
   // event-only) given the games you own + Bank status, plus a ranked buy-list of
@@ -299,8 +304,9 @@ export function createApp(store: Store, options: AppOptions = {}): Hono {
       ownedRouteGroups: ownedRouteGroups(ownership),
       ownedReleases: ownedRouteReleases(ownership),
       hasBank: hasBankFrom(ownership),
+      bankClosed: !bankOpen(),
     });
-    return c.json({ ...plan, scope, gender, ...(scoped.phase ? { phase: scoped.phase } : {}) });
+    return c.json({ ...plan, scope, gender, bank: bankStatus(), ...(scoped.phase ? { phase: scoped.phase } : {}) });
   });
 
   // Acquisition planner: the ordered shopping list of games/services to acquire
@@ -317,8 +323,8 @@ export function createApp(store: Store, options: AppOptions = {}): Hono {
     if (gender === null) return badRequest(`invalid gender "${c.req.query('gender')}" — expected ${GENDER_PREFS.join(' | ')}`);
     const [entries, ownership] = await Promise.all([store.listEntries({}), store.listGameOwnership()]);
     const scoped = scopeEntries(entries, scope, gender);
-    const plan = computeAcquisitionPlan({ entries: scoped.entries, ownership, mode, rank });
-    return c.json({ ...plan, scope, gender, ...(scoped.phase ? { phase: scoped.phase } : {}) });
+    const plan = computeAcquisitionPlan({ entries: scoped.entries, ownership, mode, rank, bankClosed: !bankOpen() });
+    return c.json({ ...plan, scope, gender, bank: bankStatus(), ...(scoped.phase ? { phase: scoped.phase } : {}) });
   });
 
   app.get('/api/export', async (c) => {

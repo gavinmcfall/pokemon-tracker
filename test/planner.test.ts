@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EntryWithStatus, GameOwnership, Obtainability } from '../src/types.js';
 import { computePlan, hasBankFrom, ownedRouteGroups } from '../src/planner/compute.js';
+import { afterBankClosure, bankOpen, transferFor } from '../src/obtainability/transfer.js';
 
 function ob(gameIds: string[], over: Partial<Obtainability> = {}): Obtainability {
   return {
@@ -66,6 +67,36 @@ describe('planner: forms HOME cannot store', () => {
     const ultra = ob(['usum'], { keptIn: { kind: 'battle', releases: ['ultra-sun', 'ultra-moon'] } });
     const v = verdicts([entry(800, { ob: ultra })], ['usum'], false);
     expect(v.get('0800-default-male')!.verdict).toBe('ready');
+  });
+});
+
+describe('planner: after Pokémon Bank closes', () => {
+  const closed = (entries: EntryWithStatus[], groups: string[], hasBank: boolean) => {
+    const plan = computePlan({ entries, ownedRouteGroups: new Set(groups), hasBank, bankClosed: true });
+    return { plan, v: new Map(plan.species.map((s) => [s.entryKey, s])) };
+  };
+
+  it('bank and chain routes no longer reach HOME, even with the game and Bank', () => {
+    const { plan, v } = closed([entry(7, { ob: ob(['xy']) }), entry(8, { ob: ob(['e']) })], ['xy', 'e', 'dp', 'bw'], true);
+    expect(v.get('0007-default-male')!.verdict).toBe('unknown');
+    expect(v.get('0008-default-male')!.verdict).toBe('unknown');
+    expect(plan.acquisitions.map((a) => a.id)).not.toContain('bank');
+  });
+
+  it('native routes and forms kept in a 3DS save are unaffected', () => {
+    const ultra = ob(['usum'], { keptIn: { kind: 'battle', releases: ['ultra-sun', 'ultra-moon'] } });
+    const { v } = closed([entry(800, { ob: ultra }), entry(9, { ob: ob(['xy', 'sv']) })], ['usum', 'sv', 'xy'], true);
+    expect(v.get('0800-default-male')!.verdict).toBe('ready');
+    expect(v.get('0009-default-male')).toMatchObject({ verdict: 'ready', via: 'sv' });
+  });
+});
+
+describe('transfer: Bank closure date', () => {
+  it('closes at 7:00 p.m. PST on 25 February 2027', () => {
+    expect(bankOpen(new Date('2027-02-26T02:59:59Z'))).toBe(true);
+    expect(bankOpen(new Date('2027-02-26T03:00:00Z'))).toBe(false);
+    expect(afterBankClosure(transferFor('xy'))).toMatchObject({ reach: 'none', possible: false });
+    expect(afterBankClosure(transferFor('sv'))).toEqual(transferFor('sv'));
   });
 });
 
